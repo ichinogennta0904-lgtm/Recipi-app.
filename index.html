@@ -31,6 +31,12 @@
       <input type="search" id="q" placeholder="タイトルや材料で検索" enterkeyhint="search">
       <button class="chip" id="fRecipe" aria-pressed="true">レシピのみ</button>
       <button class="chip" id="fFav" aria-pressed="false">★ お気に入り</button>
+      <select id="sort" aria-label="並べ替え">
+        <option value="new">新しい順</option>
+        <option value="old">古い順</option>
+        <option value="most">再生回数が多い順</option>
+        <option value="least">再生回数が少ない順</option>
+      </select>
     </div>
   </div>
 </header>
@@ -91,7 +97,11 @@
     <label class="check"><input type="checkbox" id="autoNew"> 起動時に新着を自動で確認する(30分に1回まで)</label>
 
     <h3>その他</h3>
-    <div class="bar"><button id="btnClear">保存した動画データを消す</button></div>
+    <div class="bar">
+      <button id="btnStats">再生回数を更新(全件)</button>
+      <button id="btnReparse">概要欄を再解析</button>
+      <button id="btnClear">保存した動画データを消す</button>
+    </div>
     <div class="meta" id="status"></div>
   </div>
 </dialog>

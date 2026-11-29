@@ -1,5 +1,5 @@
 /* Service Worker: アプリ本体をキャッシュしてオフラインで開けるようにする */
-const VER = 'v2';
+const VER = 'v3';
 const SHELL_CACHE = 'recipe-shell-' + VER;
 const IMG_CACHE = 'recipe-img-v1';
 const SHELL = [

@@ -61,41 +61,146 @@ const idb = {
 const state = {
   videos: [], next: null, uploads: null,
   fav: new Set(LS.get('rr_fav', [])),
-  q: '', onlyRecipe: true, onlyFav: false
+  q: '', onlyRecipe: true, onlyFav: false,
+  sort: LS.get('rr_sort', 'new')
 };
 const isSample = v => String(v.id).startsWith('sample');
 const fmtDate = d => d ? new Date(d).toLocaleDateString('ja-JP', { year: 'numeric', month: 'numeric', day: 'numeric' }) : '';
 
 /* ========== 概要欄 → 材料・手順 ========== */
+const PARSER_VER = 2; // 解析ルールを変えたら数字を上げる(保存済みの動画を自動で再解析)
 const HEAD = /^[【\[■□●○◆◇▼▽▶▷★☆◎]|^.{1,20}[】\]]\s*$/;
 const ING = /(材料|Ingredients)/i, STEP = /(作り方|手順|Steps?|How to)/i;
+const SEP = /^[ー―─━=＝\-~～_＿*＊・.\s]{5,}$/; // 区切り線(ーーーー など)
+const MARK = /レシピ(は|を)?こちら|今回のレシピ|[★▼▽■◆].*レシピ|【レシピ】/; // 「★今回のレシピはこちら↓」など
+const END = /(動画を(見て|ご覧)|高評価|チャンネル登録|グッズ|ホームページ|書籍のお知らせ|お仕事の依頼|ツイッター|インスタ)/;
+const AMT = /^[0-9０-９½¼¾約適少お一二三四五六七八九十半ひ大小]/;
 const clean = s => s.replace(/^[・･\-\*•]\s*/, '').trim();
 const stripNum = s => s.replace(/^[①-⑳❶-❿]\s*/, '').replace(/^[0-9０-９]+[.．、)）]\s*/, '').trim();
+const stripHead = s => s.replace(/^[【\[■□●○◆◇▼▽▶▷★☆◎\s]+|[】\]\s]+$/g, '');
 
-function parseDesc(desc) {
-  const lines = (desc || '').split(/\r?\n/).map(l => l.trim());
+/* 「鶏もも肉…1枚」のような材料行か */
+function isIngLine(l) {
+  if (!l || /https?:/.test(l)) return false;
+  const z = l.replace(/\.{2,}|・{2,}|⋯+|‥+/g, '…');
+  const m = z.match(/^([^…]{1,30})…+\s*(\S.{0,60})$/);
+  return !!m && AMT.test(m[2]);
+}
+const isGroupHead = l => /^[【\[■□●○◆◇▼▽▶▷]/.test(l) && l.length <= 24 && !isIngLine(l);
+
+/* 型1: 【材料】【作り方】のような見出しがある概要欄 */
+function parseByHeadings(lines) {
   let mode = null; const ing = [], steps = [];
   for (const l of lines) {
-    if (!l) continue;
-    if (HEAD.test(l) && l.length < 40) {
+    if (!l || /https?:/.test(l)) continue;
+    if (SEP.test(l)) { if (mode === 'step' && steps.length) break; continue; }
+    const short = l.length <= 24 && !/[。、]/.test(l);
+    const head = (HEAD.test(l) && l.length < 40) || (short && (ING.test(l) || STEP.test(l)) && !isIngLine(l));
+    if (head) {
       if (ING.test(l) && !STEP.test(l)) mode = 'ing';
       else if (STEP.test(l)) mode = 'step';
+      else if (mode === 'ing') ing.push('§' + stripHead(l)); // 【タレ】など材料の小見出し
       else mode = null;
       continue;
     }
     if (mode === 'ing') ing.push(clean(l));
     else if (mode === 'step') steps.push(stripNum(clean(l)));
   }
-  return { ing: ing.slice(0, 60), steps: steps.slice(0, 40) };
+  return { ing, steps };
+}
+
+/* 型2: 見出しがなく「食材…分量」と並び、その下に手順の文章が続く概要欄(★今回のレシピはこちら↓ など) */
+function parseByBlock(lines) {
+  let start = lines.findIndex(l => MARK.test(l));
+  const marked = start >= 0; start = marked ? start + 1 : 0;
+  let i0 = -1;
+  for (let i = start; i < lines.length; i++) {
+    if (!isIngLine(lines[i])) continue;
+    let n = 1;
+    for (let j = i + 1; j < lines.length && j <= i + 6; j++) if (isIngLine(lines[j])) n++;
+    if (n >= (marked ? 1 : 2)) { i0 = i; break; }
+  }
+  if (i0 < 0) return { ing: [], steps: [] };
+
+  const ing = []; let i = i0, note = null;
+  for (; i < lines.length; i++) {
+    const l = lines[i];
+    if (note !== null) { // 複数行にまたがるカッコ書きの補足
+      note += l;
+      if (/[）)]\s*$/.test(l)) { ing.push('※' + note.replace(/^[（(]|[）)]$/g, '')); note = null; }
+      continue;
+    }
+    if (!l) { // 空行: 材料の続き(別グループ)があるか先読み
+      let j = i + 1; while (j < lines.length && !lines[j]) j++;
+      const nx = lines[j] || '', nn = lines[j + 1] || '';
+      if (isIngLine(nx) || (isGroupHead(nx) && isIngLine(nn))) continue;
+      break;
+    }
+    if (SEP.test(l)) break;
+    if (STEP.test(l) && l.length <= 24 && !/[。、]/.test(l)) break;
+    if (isIngLine(l)) ing.push(clean(l));
+    else if (isGroupHead(l)) ing.push('§' + stripHead(l));
+    else if (/^[（(※＊*]/.test(l)) {
+      if (/^[（(]/.test(l) && !/[）)]\s*$/.test(l)) note = l;
+      else ing.push('※' + l.replace(/^[（(※＊*]\s*|[）)]$/g, ''));
+    } else break; // 材料でも補足でもない行 = 手順の始まり
+  }
+
+  const steps = []; let buf = '';
+  const flush = () => {
+    if (!buf) return;
+    for (const s of buf.split(/(?<=。)/)) { const t = stripNum(s.trim()); if (t) steps.push(t); }
+    buf = '';
+  };
+  for (; i < lines.length; i++) {
+    const l = lines[i];
+    if (!l) { flush(); continue; }
+    if (SEP.test(l) || /https?:\/\//.test(l) || END.test(l)) break;
+    if (STEP.test(l) && l.length <= 24 && !/[。、]/.test(l)) { flush(); continue; } // 「作り方」だけの行
+    if (/^([①-⑳❶-❿]|[0-9０-９]+[.．、)）])/.test(l)) flush();
+    buf += l;
+    if (!/[、,，]\s*$/.test(l)) flush(); // 読点で終わる行は次の行とつなげる
+  }
+  flush();
+  return { ing, steps };
+}
+
+function parseDesc(desc) {
+  const lines = (desc || '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').split(/\r?\n/).map(l => l.trim());
+  let r = parseByHeadings(lines);
+  if (!r.ing.length) { const b = parseByBlock(lines); if (b.ing.length) r = b; }
+  return { ing: r.ing.slice(0, 80), steps: r.steps.slice(0, 40) };
 }
 function splitIng(l) {
-  const m = l.match(/^(.+?)\s*(?:\.{2,}|…+|[:：]|\s{2,}|\s)\s*((?:[0-9０-９½¼¾約].*|適量|少々|お好み.*|ひとつまみ))$/);
+  const z = l.replace(/\.{2,}|・{2,}|⋯+|‥+/g, '…');
+  const i = z.indexOf('…');
+  if (i > 0) return [z.slice(0, i).trim(), z.slice(i).replace(/^…+\s*/, '').trim()];
+  const m = l.match(/^(.+?)\s*(?:[:：]|\s{2,}|\s)\s*((?:[0-9０-９½¼¾約].*|大さじ.*|小さじ.*|適量|少々|お好み.*|ひとつまみ.*|ひとかけ.*))$/);
   return m ? [m[1], m[2]] : [l, ''];
 }
-function toVideo(id, title, date, thumb, desc) {
+function toVideo(id, title, date, thumb, desc, vc) {
   const p = parseDesc(desc);
-  return { id, t: title, d: date, th: thumb, ing: p.ing, steps: p.steps, raw: (desc || '').slice(0, 2500) };
+  const v = { id, t: title, d: date, th: thumb, ing: p.ing, steps: p.steps, raw: (desc || '').slice(0, 4000) };
+  if (vc != null) v.vc = vc;
+  return v;
 }
+function reparseAll() {
+  let n = 0;
+  for (const v of state.videos) {
+    if (isSample(v) || !v.raw) continue;
+    const p = parseDesc(v.raw); v.ing = p.ing; v.steps = p.steps;
+    if (p.ing.length) n++;
+  }
+  return n;
+}
+const hasVc = v => typeof v.vc === 'number';
+function fmtViews(n) {
+  if (n >= 1e8) return (Math.round(n / 1e7) / 10) + '億回再生';
+  if (n >= 1e4) return (Math.round(n / 1e3) / 10) + '万回再生';
+  return n.toLocaleString('ja-JP') + '回再生';
+}
+// 動画IDから大きめのサムネイルURLを作る(保存済みデータを取り直さなくてよい)
+const thumbUrl = v => (isSample(v) || !v.id) ? '' : 'https://i.ytimg.com/vi/' + encodeURIComponent(v.id) + '/hqdefault.jpg';
 
 /* 手順の文章から「2分」「1分30秒」「5〜10分」などを拾ってタイマーボタンにする */
 function findTimes(s) {
@@ -131,6 +236,26 @@ async function yt(path, params) {
   if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error(e.error?.message || ('HTTP ' + r.status)); }
   return r.json();
 }
+/* 再生回数: 動画一覧のAPIには含まれないので videos.list(50件で1ユニット)で取る */
+async function fetchStats(vids, force, progress) {
+  const targets = force ? vids : vids.filter(v => !hasVc(v));
+  for (let i = 0; i < targets.length; i += 50) {
+    const chunk = targets.slice(i, i + 50);
+    const r = await yt('videos', { part: 'statistics', id: chunk.map(v => v.id).join(',') });
+    const m = new Map((r.items || []).map(it => [it.id, it.statistics && it.statistics.viewCount != null ? Number(it.statistics.viewCount) : null]));
+    for (const v of chunk) { const c = m.get(v.id); if (c != null) v.vc = c; }
+    if (progress) progress(Math.min(i + 50, targets.length), targets.length);
+  }
+  return targets.length;
+}
+const statsSafe = async list => { try { await fetchStats(list); } catch (e) {} };
+async function fillStats() { // 再生回数が未取得の動画を、起動時にこっそり補う(1回500件まで)
+  if (!$('#apiKey').value.trim() || !navigator.onLine) return;
+  const miss = state.videos.filter(v => !isSample(v) && !hasVc(v)).slice(0, 500);
+  if (!miss.length) return;
+  try { await fetchStats(miss); await persist(); render(); } catch (e) {}
+}
+
 async function fetchVideos(reset) {
   if (!$('#apiKey').value.trim()) { setStatus('APIキーを入力してください。'); return; }
   LS.set('rr_key', $('#apiKey').value.trim()); LS.set('rr_handle', $('#handle').value.trim());
@@ -158,6 +283,8 @@ async function fetchVideos(reset) {
       }
       state.next = r.nextPageToken || null;
     } while (state.next && got < want);
+    setStatus('再生回数を取得中…');
+    await statsSafe(state.videos.filter(v => !isSample(v)));
     await persist();
     LS.set('rr_lastcheck', Date.now());
     setStatus(`完了:${state.videos.length}件を保存しました。`);
@@ -206,6 +333,7 @@ async function fetchNew(auto) {
       token = r.nextPageToken || null;
       if (!token) break;
     }
+    await statsSafe(fresh);
     state.videos = [...fresh, ...real];
     if (fresh.length) await persist();
     LS.set('rr_lastcheck', Date.now());
@@ -245,7 +373,8 @@ async function importData(file) {
       th: /^https:\/\//.test(v.th || '') ? v.th : '',
       ing: Array.isArray(v.ing) ? v.ing.map(String) : [],
       steps: Array.isArray(v.steps) ? v.steps.map(String) : [],
-      raw: String(v.raw || '').slice(0, 2500)
+      raw: String(v.raw || '').slice(0, 4000),
+      ...(Number.isFinite(v.vc) ? { vc: v.vc } : {})
     }));
     const map = new Map(state.videos.filter(v => !isSample(v)).map(v => [v.id, v]));
     for (const v of ok) map.set(v.id, v);
@@ -257,12 +386,24 @@ async function importData(file) {
 }
 
 /* ========== 一覧 ========== */
+function cmpVc(a, b, dir) {
+  const x = hasVc(a), y = hasVc(b);
+  if (!x && !y) return 0; if (!x) return 1; if (!y) return -1; // 未取得は最後
+  return dir * (a.vc - b.vc);
+}
+const SORTS = {
+  new: (a, b) => (b.d || '').localeCompare(a.d || ''),
+  old: (a, b) => (a.d || '').localeCompare(b.d || ''),
+  most: (a, b) => cmpVc(a, b, -1),
+  least: (a, b) => cmpVc(a, b, 1)
+};
 function render() {
   const q = state.q.trim().toLowerCase();
   const rows = state.videos.filter(v =>
     (!state.onlyRecipe || v.ing.length) &&
     (!state.onlyFav || state.fav.has(v.id)) &&
-    (!q || (v.t + ' ' + v.ing.join(' ')).toLowerCase().includes(q)));
+    (!q || (v.t + ' ' + v.ing.join(' ')).toLowerCase().includes(q)))
+    .sort(SORTS[state.sort] || SORTS.new);
   const sample = state.videos.length && state.videos.every(isSample);
   $('#meta').textContent = state.videos.length ? `${rows.length}件を表示(保存済み ${state.videos.length}件)` + (sample ? ' ・サンプルデータ' : '') : '';
   const list = $('#list'); list.textContent = '';
@@ -280,9 +421,12 @@ function render() {
     const t = el('table');
     for (const v of rows) {
       const tr = el('tr', { class: 'row', onclick: () => openDetail(v) });
-      const th = el('td', { class: 'th' }, v.th ? el('img', { src: v.th, loading: 'lazy', alt: '' }) : null);
-      const ti = el('td', {}, v.t, v.ing.length ? null : el('span', { class: 'badge' }, 'レシピ未検出'));
-      const da = el('td', { class: 'date' }, fmtDate(v.d));
+      const img = thumbUrl(v);
+      const th = el('td', { class: 'th' }, img ? el('img', { src: img, loading: 'lazy', alt: '' }) : el('div', { class: 'noimg' }));
+      const meta = [hasVc(v) ? fmtViews(v.vc) : '', fmtDate(v.d)].filter(Boolean).join(' ・ ');
+      const ti = el('td', { class: 'main' },
+        el('div', { class: 'rt' }, v.t, v.ing.length ? null : el('span', { class: 'badge' }, 'レシピ未検出')),
+        el('div', { class: 'rm' }, meta));
       const star = el('button', {
         class: 'star' + (state.fav.has(v.id) ? ' on' : ''), 'aria-label': 'お気に入り',
         onclick: e => {
@@ -291,7 +435,7 @@ function render() {
           LS.set('rr_fav', [...state.fav]); render();
         }
       }, '★');
-      tr.append(th, ti, da, el('td', { class: 'fav' }, star));
+      tr.append(th, ti, el('td', { class: 'fav' }, star));
       t.append(tr);
     }
     list.append(t);
@@ -310,6 +454,8 @@ function timerBtns(text, big) {
 }
 function ingList(v) {
   return el('ul', { class: 'ing' }, v.ing.map(l => {
+    if (l[0] === '§') return el('li', { class: 'grp' }, l.slice(1));
+    if (l[0] === '※') return el('li', { class: 'inote' }, l.slice(1));
     const [n, a] = splitIng(l);
     return el('li', {}, el('label', { class: 'ingrow' }, el('input', { type: 'checkbox' }), el('span', {}, n), el('span', { class: 'amt' }, a)));
   }));
@@ -329,7 +475,9 @@ function hideDetail() {
   syncWake();
 }
 function closeDetail() {
-  if (history.state && history.state.detail) history.back(); else hideDetail();
+  const had = history.state && history.state.detail;
+  hideDetail();
+  if (had) { try { history.back(); } catch (e) {} }
 }
 addEventListener('popstate', () => { if (detailOpen) hideDetail(); });
 
@@ -337,7 +485,11 @@ function drawDetail() {
   const d = $('#detail'); d.textContent = ''; const v = cur;
   d.append(el('div', { class: 'dtop' }, el('button', { onclick: closeDetail }, '← 一覧'), el('span', { class: 'sp' }), wakeBtn(), timerOpenBtn()));
   const w = el('div', { class: 'wrap dpad' });
+  const big = thumbUrl(v);
+  if (big) w.append(el('img', { class: 'dimg', src: big, alt: '' }));
   w.append(el('h2', { class: 'dt' }, v.t));
+  const dm = [hasVc(v) ? fmtViews(v.vc) : '', fmtDate(v.d)].filter(Boolean).join(' ・ ');
+  if (dm) w.append(el('div', { class: 'rm dm' }, dm));
   if (!isSample(v)) w.append(el('a', { class: 'ylink', href: 'https://www.youtube.com/watch?v=' + encodeURIComponent(v.id), target: '_blank', rel: 'noopener' }, '▶ YouTubeで動画を見る'));
   w.append(el('div', { class: 'tabs', role: 'tablist' }, [['ing', '材料'], ['step', '手順'], ['cook', '調理モード']].map(([k, l]) =>
     el('button', { role: 'tab', 'aria-selected': tab === k, onclick: () => { tab = k; drawDetail(); d.scrollTop = 0; } }, l))));
@@ -476,12 +628,14 @@ function tick() {
 function loadSample() {
   state.videos = [
     toVideo('sample1', '【サンプル】レンジで簡単!ねぎ塩豚丼', '2026-11-01T00:00:00Z', '',
-      '【材料】1人前\n豚バラ薄切り肉 100g\n長ネギ 1/2本\nごま油 小さじ1\n塩 ひとつまみ\nごはん 丼1杯\n\n【作り方】\n①長ネギをみじん切りにする。\n②耐熱皿に豚肉を広げ、ラップをしてレンジ600Wで2分加熱する。\n③そのまま1分置いて余熱で火を通す。\n④ネギ、ごま油、塩を混ぜ、豚肉にのせる。\n⑤ごはんにのせて完成。'),
+      '【材料】1人前\n豚バラ薄切り肉 100g\n長ネギ 1/2本\nごま油 小さじ1\n塩 ひとつまみ\nごはん 丼1杯\n\n【作り方】\n①長ネギをみじん切りにする。\n②耐熱皿に豚肉を広げ、ラップをしてレンジ600Wで2分加熱する。\n③そのまま1分置いて余熱で火を通す。\n④ネギ、ごま油、塩を混ぜ、豚肉にのせる。\n⑤ごはんにのせて完成。', 123456),
     toVideo('sample2', '【サンプル】10分でできる卵スープ', '2026-10-20T00:00:00Z', '',
-      '■材料(2人分)\n・水…400ml\n・卵…1個\n・鶏がらスープの素…小さじ2\n・醤油…小さじ1\n\n■作り方\n1. 鍋に水とスープの素を入れて沸かす。\n2. 溶き卵を回し入れ、30秒待つ。\n3. 醤油で味を調える。'),
+      '■材料(2人分)\n・水…400ml\n・卵…1個\n・鶏がらスープの素…小さじ2\n・醤油…小さじ1\n\n■作り方\n1. 鍋に水とスープの素を入れて沸かす。\n2. 溶き卵を回し入れ、30秒待つ。\n3. 醤油で味を調える。', 2480000),
     toVideo('sample3', '【サンプル】ゆで卵の作り方', '2026-10-15T00:00:00Z', '',
-      '【材料】\n卵 4個\n水 適量\n氷 適量\n\n【作り方】\n1. 沸騰したお湯に卵を入れ、6分30秒ゆでる。\n2. 氷水に5〜10分つけて冷やす。\n3. 殻をむいて完成。'),
-    toVideo('sample4', '【サンプル】近況報告と質問コーナー', '2026-10-10T00:00:00Z', '', '今日は雑談回です。レシピはありません。')
+      '【材料】\n卵 4個\n水 適量\n氷 適量\n\n【作り方】\n1. 沸騰したお湯に卵を入れ、6分30秒ゆでる。\n2. 氷水に5〜10分つけて冷やす。\n3. 殻をむいて完成。', 15300000),
+    toVideo('sample4', '【サンプル】近況報告と質問コーナー', '2026-10-10T00:00:00Z', '', '今日は雑談回です。レシピはありません。', 8000),
+    toVideo('sample5', '【サンプル】見出しなしのレシピ(★型)', '2026-09-30T00:00:00Z', '',
+      '【サンプル料理】\nぜひお試しください!\n\n★今回のレシピはこちら↓\nーーーーーーーーーー\n【サンプル炒め】\nキャベツ…1/4個\nベーコン…2枚\n塩…小さじ1/2\nサラダ油…適量\n(火加減は中火が目安です)\n\n【タレ】\n醤油…大さじ1\n酒…大さじ1\n\nキャベツをざく切りにし、ベーコンは1cm幅に切ります\n油を熱してベーコンを炒め、3分ほどしたらキャベツを加えて\nタレを回し入れ、強めの中火で1分炒めて完成\nーーーーーーーーーー\n高評価お願いします!', 520000),
   ];
   state.next = null; $('#set').close(); render();
 }
@@ -496,6 +650,22 @@ $('#tClose').onclick = () => $('#tsheet').close();
 $('#btnFetch').onclick = () => fetchVideos(true);
 $('#btnMore').onclick = () => fetchVideos(false);
 $('#btnNew').onclick = () => fetchNew(false);
+$('#sort').value = state.sort;
+$('#sort').onchange = e => { state.sort = e.target.value; LS.set('rr_sort', state.sort); render(); };
+$('#btnReparse').onclick = async () => {
+  const n = reparseAll(); await persist(); render();
+  setStatus(`再解析しました(材料を読み取れた動画: ${n}件)。`);
+};
+$('#btnStats').onclick = async () => {
+  if (!$('#apiKey').value.trim()) { setStatus('APIキーを入力してください。'); return; }
+  const list = state.videos.filter(v => !isSample(v));
+  if (!list.length) { setStatus('先に動画を取得してください。'); return; }
+  try {
+    LS.set('rr_key', $('#apiKey').value.trim());
+    await fetchStats(list, true, (a, b) => setStatus(`再生回数を更新中… ${a}/${b}`));
+    await persist(); render(); setStatus(`再生回数を更新しました(${list.length}件)。`);
+  } catch (e) { setStatus('エラー: ' + e.message); }
+};
 $('#btnFetchNew').onclick = () => { $('#set').close(); fetchNew(false); };
 $('#autoNew').onchange = e => LS.set('rr_auto', e.target.checked);
 $('#btnSample').onclick = loadSample;
@@ -533,12 +703,19 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
     state.videos = (await idb.get('videos')) || [];
     state.next = (await idb.get('next')) || null;
     state.uploads = (await idb.get('uploads')) || null;
+    if (LS.get('rr_parser', 0) !== PARSER_VER) { // 解析ルールが新しくなったら、保存済みの動画を再解析
+      if (state.videos.length) { reparseAll(); await persist(); }
+      LS.set('rr_parser', PARSER_VER);
+    }
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
   } catch (e) {}
   render(); renderTimers(); updWakeUI();
   if (timers.length) startTick();
   syncWake();
   // 起動時の新着確認(前回から30分以上たっているときだけ)
-  if (LS.get('rr_auto', true) && Date.now() - LS.get('rr_lastcheck', 0) > 30 * 60 * 1000) fetchNew(true);
+  (async () => {
+    if (LS.get('rr_auto', true) && Date.now() - LS.get('rr_lastcheck', 0) > 30 * 60 * 1000) await fetchNew(true);
+    await fillStats();
+  })();
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('./sw.js').catch(() => {});
 })();
