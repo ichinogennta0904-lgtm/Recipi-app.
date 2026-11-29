@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#d9480f">
+<meta name="description" content="動画のレシピを材料と手順で見られる個人用レシピ帳">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-180.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="レシピ帳">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<title>リュウジのレシピ帳</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <h1>
+      <span class="ttl">🍳 レシピ帳</span>
+      <span class="hbtns">
+        <button id="btnNew" aria-label="新着を確認">🔄</button>
+        <button class="wakeBtn" aria-label="画面を点灯したままにする">💡</button>
+        <button class="tOpen" aria-label="タイマー">⏱</button>
+        <button id="btnSettings" aria-label="設定">⚙</button>
+      </span>
+    </h1>
+    <div class="bar">
+      <input type="search" id="q" placeholder="タイトルや材料で検索" enterkeyhint="search">
+      <button class="chip" id="fRecipe" aria-pressed="true">レシピのみ</button>
+      <button class="chip" id="fFav" aria-pressed="false">★ お気に入り</button>
+    </div>
+  </div>
+</header>
+
+<main>
+  <div class="wrap">
+    <div class="meta" id="meta"></div>
+    <div id="list"></div>
+    <div class="center"><button id="btnMore" hidden>さらに古い動画を読み込む</button></div>
+  </div>
+</main>
+
+<!-- レシピ詳細(全画面) -->
+<section id="detail" hidden aria-label="レシピ詳細"></section>
+
+<!-- タイマーバー(常に最前面) -->
+<div id="timerbar" hidden aria-live="polite"></div>
+
+<!-- タイマー追加 -->
+<dialog id="tsheet">
+  <div class="dh"><h2>⏱ タイマー</h2><button id="tClose">閉じる</button></div>
+  <div class="db">
+    <div class="presets" id="presets"></div>
+    <div class="field">
+      <label>自分で設定</label>
+      <div class="bar">
+        <input type="text" id="tMin" inputmode="numeric" placeholder="分" size="4"> <span>分</span>
+        <input type="text" id="tSec" inputmode="numeric" placeholder="秒" size="4"> <span>秒</span>
+        <input type="text" id="tLabel" placeholder="名前(任意)">
+      </div>
+    </div>
+    <button class="primary big" id="tStart">スタート</button>
+  </div>
+</dialog>
+
+<!-- 設定 -->
+<dialog id="set">
+  <div class="dh"><h2>設定</h2><button id="sClose">閉じる</button></div>
+  <div class="db">
+    <h3>データの受け渡し(スマホ向け)</h3>
+    <p class="note">PCで動画を取得して書き出し、スマホで読み込むと、スマホにAPIキーを入れずに使えます。</p>
+    <div class="bar">
+      <button class="primary" id="btnImport">ファイルを読み込む</button>
+      <button id="btnExport">書き出す</button>
+      <input type="file" id="fileIn" accept="application/json,.json" hidden>
+    </div>
+
+    <h3>YouTubeから取得(PC向け)</h3>
+    <p class="note">YouTube Data API v3 のAPIキーが必要です(Google Cloud Consoleで無料取得)。キーはこの端末のブラウザ内にだけ保存され、YouTube以外には送信されません。</p>
+    <div class="field"><label>APIキー</label><input type="password" id="apiKey" autocomplete="off"></div>
+    <div class="field"><label>チャンネルのハンドル</label><input type="text" id="handle" value="@ryuji825"></div>
+    <div class="field"><label>1回で読み込む件数</label><input type="text" id="batch" inputmode="numeric" value="200"></div>
+    <div class="bar">
+      <button class="primary" id="btnFetch">動画を取得する</button>
+      <button id="btnFetchNew">新着だけ取得</button>
+      <button id="btnSample">サンプルで試す</button>
+    </div>
+    <label class="check"><input type="checkbox" id="autoNew"> 起動時に新着を自動で確認する(30分に1回まで)</label>
+
+    <h3>その他</h3>
+    <div class="bar"><button id="btnClear">保存した動画データを消す</button></div>
+    <div class="meta" id="status"></div>
+  </div>
+</dialog>
+
+<div id="toast" role="status" hidden></div>
+
+<script src="app.js"></script>
+</body>
+</html>
